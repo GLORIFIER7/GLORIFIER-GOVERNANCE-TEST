@@ -1,0 +1,56 @@
+name: Isolated receipt concurrency
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths: ['receipt-concurrency/**', '.github/workflows/receipt-concurrency-1034.yml']
+permissions:
+  contents: read
+jobs:
+  receipt-concurrency:
+    if: github.repository == 'GLORIFIER7/GLORIFIER-GOVERNANCE-TEST' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/receipt-concurrency-1034' && github.event.pull_request.user.login == 'GLORIFIER7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: glorifier_receipt_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432/tcp']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d glorifier_receipt_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: GLORIFIER7/GLORIFIER
+          ref: 098df09a4faa8093099fc9bb08f35d15e9ad0db9
+          path: glorifier-source
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify exact inputs and prepare source candidate
+        run: |
+          test "$(git -C glorifier-source rev-parse HEAD)" = '098df09a4faa8093099fc9bb08f35d15e9ad0db9'
+          (cd receipt-concurrency && sha256sum -c verification-inputs.sha256)
+          test "$(sha256sum receipt-concurrency/codex-receipt-readback.patch | cut -d' ' -f1)" = '5f5583659edd58efb95f0fdc3ad9198affa929ec997569495349c5b299ff4d71'
+          git -C glorifier-source apply "$GITHUB_WORKSPACE/receipt-concurrency/codex-receipt-readback.patch"
+          cmp glorifier-source/database/migrations/20261206_002_digital_me_codex_receipt_readback.sql receipt-concurrency/20261206_002_digital_me_codex_receipt_readback.sql
+      - name: Install reviewed locked source dependencies
+        working-directory: glorifier-source
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify receipt behavior across real PostgreSQL sessions
+        run: env -u DATABASE_URL -u PGHOST -u PGHOSTADDR -u PGPORT -u PGUSER -u PGPASSWORD -u PGSERVICE node receipt-concurrency/multi-session.mjs
+        env:
+          RECEIPT_TEST_PG_HOST: 127.0.0.1
+          RECEIPT_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          RECEIPT_TEST_PG_DATABASE: glorifier_receipt_test
